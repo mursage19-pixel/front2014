@@ -10,7 +10,13 @@ Side side[NSIDE];
 Province prov[NPROV];
 Division divs[MAXDIV];
 int day, wars, truce_until;
-bool history_mode, war, truce, blr_joined, finished;
+bool history_mode, war, truce, finished;
+bool joined[NOWN];
+Ally world[NWORLD];
+static const Ally WORLD0[NWORLD] = {
+    {"США", 0, 10, false, "-"}, {"Евросоюз", 0, 15, false, "-"}, {"Британия", 0, 25, false, "-"}, {"Польша", 0, 25, false, "-"},
+    {"Страны Балтии", 0, 25, false, "-"}, {"Турция", 2, 0, false, "посредник"}, {"Китай", 1, 15, false, "-"},
+    {"Иран", 1, 10, false, "-"}, {"КНДР", 1, 5, false, "-"}, {"Беларусь", 1, 20, false, "-"}};
 const char *verdict = "";
 unsigned map_version;
 int hist_str[NSIDE][HIST], hist_land[HIST], hist_n;
@@ -18,7 +24,7 @@ char treaty[NTREATY][120];
 int ntreaty;
 
 const char *SIDE_NAME[NSIDE] = {"Украина", "Россия"};
-const char *OWN_NAME[NOWN] = {"Украина", "Россия", "ДНР и ЛНР", "Беларусь"};
+const char *OWN_NAME[NOWN] = {"Украина", "Россия", "ДНР и ЛНР", "Беларусь", "Польша", "Литва", "Латвия", "Румыния", "Молдова", "Венгрия", "Словакия", "Казахстан", "Грузия"};
 const char *BAT_NAME[NBAT] = {"Пехота", "Мотопехота", "Танки", "Артиллерия", "Отряды дронов", "ПВО и РЭБ"};
 const char *TPL_NAME[NTPL] = {"стрелковая", "механизированная", "штурмовая"};
 const char *TECH_NAME[NTECH] = {"Дроны", "РЭБ", "Артиллерия", "Бронетехника", "ПВО", "Ракеты", "Разведка", "Медицина"};
@@ -44,6 +50,16 @@ static const Focus FOCUS[NSIDE][NFOCUS] = {
   {"Удары по энергетике", "ракеты +3", 90, F_MISSILE, 3}, {"Союзные поставки", "помощь +2", 90, F_AID, 2},
   {"Эшелоны ПВО", "ПВО +3", 100, F_AD, 3}, {"Набор за выплаты", "+150 людей", 80, F_MEN, 150}}};
 
+/* отношение других стран: когда, кто, насколько поддерживает (0..100), что сделал */
+static const struct { int ymd, who, support; const char *text; } WEV[] = {
+ {20140317, W_USA, 15, "вводит санкции"}, {20140731, W_EU, 25, "вводит секторальные санкции"},
+ {20180301, W_USA, 25, "поставляет «Джавелины»"}, {20220225, W_EU, 70, "вводит жёсткие санкции"},
+ {20220226, W_POL, 85, "открывает коридор помощи"}, {20220301, W_BALT, 85, "передаёт оружие"},
+ {20220302, W_BLR, 55, "даёт территорию и тыл России"}, {20220408, W_GBR, 80, "наращивает военную помощь"},
+ {20220509, W_USA, 85, "принимает закон о ленд-лизе"}, {20220905, W_IRN, 55, "поставляет России дроны"},
+ {20230125, W_EU, 75, "согласует поставки танков"}, {20230320, W_CHN, 40, "укрепляет торговлю с Россией"},
+ {20240420, W_USA, 80, "одобряет пакет помощи"}, {20241101, W_PRK, 70, "солдаты КНДР в Курской области"},
+ {20250303, W_USA, 30, "приостанавливает помощь"}, {20250311, W_USA, 55, "возобновляет поставки"}};
 typedef struct { int ymd; const char *text; } Event;
 static const Event EVENTS[] = {
  {20140222, "Янукович покинул Киев после протестов на Майдане"}, {20140318, "Россия объявила о присоединении Крыма"},
@@ -109,7 +125,12 @@ void date_str(int d, char *out, int n) {
     snprintf(out, n, "%d %s %d", d + 1, M[m], y);
 }
 
-int side_of(int o) { return o == UKR ? SU : o == RUS || o == DNR ? SR : blr_joined ? SR : -1; }
+int side_of(int o) {
+    if (o == UKR) return SU;
+    if (o == RUS || o == DNR) return SR;
+    if (!joined[o]) return -1;
+    return o == BLR ? SR : SU;
+}
 
 /* соседство */
 static short adj[NPROV][12];
@@ -175,7 +196,7 @@ static int spawn_place(int s) {
     static short list[NPROV];
     int n = 0, want_front = rnd(3) != 0;
     for (int p = 0; p < NPROV; p++) {
-        if (side_of(prov[p].owner) != s || prov[p].owner == BLR) continue;
+        if (side_of(prov[p].owner) != s || prov[p].owner >= BLR) continue;
         bool ok = want_front ? is_front(p) : prov[p].industry >= 2;
         if (want_front && !ok && history_mode && !war)        /* мир: вдоль общей границы */
             for (int i = 0; i < nadj[p]; i++) ok |= prov[adj[p][i]].nat != prov[p].nat;
@@ -217,16 +238,20 @@ static void set_owner(int p, int o) {
 static void start_war(void) {
     war = true; truce = false; finished = false; ntreaty = 0; wars++;
 }
+static void join(int o) {
+    joined[o] = true; map_version++;
+}
 
 void game_init(unsigned seed) {
     rs = seed | 1;
     day = day_of(20140220);
-    history_mode = true; war = false; truce = false; blr_joined = false; finished = false;
+    history_mode = true; war = false; truce = false; finished = false;
+    memset(joined, 0, sizeof joined); memcpy(world, WORLD0, sizeof world);
     wars = 0; offensive[0] = offensive[1] = 0; lcount = 0; hist_n = 0; ntreaty = 0; verdict = "";
     memset(side, 0, sizeof side);
     memset(divs, 0, sizeof divs);
     for (int p = 0; p < NPROV; p++) {
-        int o = PROVDEF[p].nat == 0 ? UKR : PROVDEF[p].nat == 1 ? RUS : BLR;
+        int n = PROVDEF[p].nat, o = n == 0 ? UKR : n == 1 ? RUS : n == 3 ? BLR : n;
         prov[p] = (Province){PROVDEF[p].name, PROVDEF[p].x, PROVDEF[p].y, o, o, PROVDEF[p].nat, PROVDEF[p].industry, PROVDEF[p].terrain, PROVDEF[p].bank, 0, 0};
     }
     memset(area, 0, sizeof area);
@@ -520,7 +545,8 @@ static void move_all(void) {
         if (d->days > 0) continue;
         d->prov = to; d->target = -1;
         if (ts != d->side) {
-            int o = d->side == SU ? UKR : prov[to].home == DNR ? DNR : RUS;
+            int o = d->side == SU ? UKR : RUS;
+            if (side_of(prov[to].home) == d->side) o = prov[to].home;      /* возвращают хозяину */
             set_owner(to, o);
         }
     }
@@ -558,6 +584,10 @@ static void make_peace(int kind) {
     }
     if (kind == 3)     /* стороны уходят с чужой земли вне спорных областей */
         for (int p = 0; p < NPROV; p++) if (prov[p].nat == 1 && prov[p].owner == UKR) set_owner(p, RUS);
+    for (int p = 0; p < NPROV; p++) if (prov[p].home >= BLR && prov[p].owner != prov[p].home) set_owner(p, prov[p].home);
+    for (int i = 0; i < MAXDIV; i++) if (divs[i].used && prov[divs[i].prov].owner >= BLR) divs[i].used = false;
+    memset(joined, 0, sizeof joined); map_version++;
+    for (int w = 0; w < NWORLD; w++) if (world[w].troops) world[w].troops = false, world[w].last = "выводит войска";
     int crimea = 0;
     for (int p = 0; p < NPROV; p++) if (!strcmp(prov[p].name, "Севастополь")) crimea = prov[p].owner == UKR;
     snprintf(treaty[ntreaty++], 120, "Огонь прекращён, война №%d окончена", wars);
@@ -572,6 +602,48 @@ static void make_peace(int kind) {
 }
 void game_continue(void) { finished = false; }
 
+/* дипломатия после сегодняшнего дня: поддержка меняется, возможна эскалация */
+static void enter(int w, const char *what) {
+    world[w].troops = true; world[w].last = what;
+    addlog("%s: %s", world[w].name, what);
+}
+static void diplomacy(void) {
+    static const char *UP[3] = {"усиливает помощь Украине", "усиливает помощь России", "предлагает переговоры"};
+    static const char *DOWN[3] = {"сокращает помощь Украине", "сокращает помощь России", "отходит от посредничества"};
+    int w = rnd(NWORLD), delta = rnd(31) - 14;
+    Ally *a = &world[w];
+    a->support += delta;
+    if (a->support > 100) a->support = 100;
+    if (a->support < 0) a->support = 0;
+    if (delta > 7 || delta < -7) { a->last = delta > 0 ? UP[a->camp] : DOWN[a->camp]; addlog("%s %s", a->name, a->last); }
+    if (w == W_TUR && delta > 0) side[SU].morale -= 1, side[SR].morale -= 1;
+    /* деньги и снаряжение зависят от суммарной поддержки */
+    int sum[2] = {0, 0};
+    for (int i = 0; i < NWORLD; i++) if (world[i].camp < 2) sum[world[i].camp] += world[i].support;
+    side[SU].aid = sum[0] / 60; side[SR].aid = sum[1] / 40;
+    if (day < day_of(TODAY_YMD) + 180) return;
+    if (!world[W_BLR].troops && world[W_BLR].support > 30 && rnd(60) == 0) {
+        join(BLR); enter(W_BLR, "вступает в войну за Россию");
+        for (int i = 0; i < 10; i++) add_div(SR, 0, spawn_place(SR));
+    }
+    if (!world[W_PRK].troops && world[W_PRK].support > 60 && rnd(30) == 0) {
+        enter(W_PRK, "присылает России новый корпус");
+        for (int i = 0; i < 8; i++) add_div(SR, 0, spawn_place(SR));
+    }
+    /* прямой вход соседей Украины: редкое событие, сначала без наступления по их земле */
+    if (!world[W_POL].troops && world[W_POL].support > 45 && ua_land() < 74 && rnd(70) == 0) {
+        join(POL); enter(W_POL, "вводит войска в помощь Украине");
+        for (int i = 0; i < 9; i++) add_div(SU, 1, spawn_place(SU));
+    }
+    if (!world[W_BALT].troops && world[W_POL].troops && rnd(10) == 0) {
+        join(LTU); join(LVA); enter(W_BALT, "вступают в войну за Украину");
+        for (int i = 0; i < 5; i++) add_div(SU, 0, spawn_place(SU));
+    }
+    if (!world[W_GBR].troops && world[W_GBR].support > 50 && ua_land() < 70 && rnd(50) == 0) {
+        enter(W_GBR, "присылает контингент в тыл Украины");
+        for (int i = 0; i < 5; i++) add_div(SU, 1, spawn_place(SU));
+    }
+}
 static void politics(void) {
     int len = day % 90 == 0;
     if (war) {
@@ -582,11 +654,7 @@ static void politics(void) {
         else if (land >= 88 && side[SR].morale < 40) make_peace(1);
         else if (len && day > day_of(TODAY_YMD) + 240 && !offensive[0] && !offensive[1] && abs(side[0].morale - side[1].morale) < 18 && rnd(100) < (100 - side[SU].morale) * (100 - side[SR].morale) / 140) make_peace(rnd(3) ? 0 : 3);
         else if (day % 180 == 0) addlog("Переговоры идут, стороны не договорились");
-        if (war && !blr_joined && day % 120 == 0 && rnd(25) == 0) {
-            blr_joined = true; addlog("Беларусь вступает в войну на стороне России");
-            for (int i = 0; i < 10; i++) add_div(SR, 0, spawn_place(SR));
-            map_version++;
-        }
+        if (day % 45 == 0) diplomacy();
         if (war && day % 110 == 0 && rnd(3) == 0) {
             int s = rnd(2);
             if (side[0].atk - side[1].atk > 8) s = 0; else if (side[1].atk - side[0].atk > 8) s = 1;
@@ -596,8 +664,8 @@ static void politics(void) {
         if (war && day % 75 == 0) {
             int s = rnd(2);
             switch (rnd(6)) {
-            case 0: side[SU].aid++; addlog("Союзники одобрили новый пакет помощи Украине"); break;
-            case 1: if (side[SU].aid > 1) side[SU].aid--, addlog("Поставки помощи Украине задерживаются"); break;
+            case 0: side[SU].aid++; world[W_USA].support += 8; addlog("Союзники одобрили новый пакет помощи Украине"); break;
+            case 1: if (side[SU].aid > 1) side[SU].aid--, world[W_USA].support -= 15, addlog("Поставки помощи Украине задерживаются"); break;
             case 2: side[SR].equip = side[SR].equip > 300 ? side[SR].equip - 300 : 0; addlog("Новые санкции бьют по экономике России"); break;
             case 3: side[s].men += 120; side[s].morale -= 7; addlog("%s: новая волна мобилизации", SIDE_NAME[s]); break;
             case 4: side[s].morale -= s ? 7 + rnd(5) : 6 + rnd(4); addlog("%s: политический кризис из-за усталости от войны", SIDE_NAME[s]); break;
@@ -607,13 +675,19 @@ static void politics(void) {
         }
     } else if (truce && day >= truce_until) {
         truce = false;
-        if (rnd(2)) { start_war(); side[SU].morale = side[SR].morale = 65; blr_joined = false; map_version++; addlog("Перемирие сорвано, война возобновилась"); }
+        if (rnd(2)) { start_war(); side[SU].morale = side[SR].morale = 65; addlog("Перемирие сорвано, война возобновилась"); }
         else { truce = true; truce_until = day + 700 + rnd(700); addlog("Перемирие продлено"); }
     }
 }
 
 static void history_step(void) {
     int today = day;
+    for (int i = 0; i < (int)(sizeof WEV / sizeof *WEV); i++)
+        if (day_of(WEV[i].ymd) == today) {
+            Ally *w = &world[WEV[i].who];
+            w->support = WEV[i].support; w->last = WEV[i].text;
+            addlog("%s %s", w->name, WEV[i].text);
+        }
     for (int i = 0; i < NHIST; i++)
         if (day_of(HISTDEF[i].ymd) == today) set_owner(HISTDEF[i].prov, HISTDEF[i].owner);
     for (int i = 0; i < NEVENT; i++) if (day_of(EVENTS[i].ymd) == today) addlog("%s", EVENTS[i].text);

@@ -2,7 +2,9 @@
 #include <stdbool.h>
 #include "mapdata.h"
 
-enum { UKR, RUS, DNR, BLR, NOWN };      /* владелец провинции (порядок как в HISTDEF) */
+enum { UKR, RUS, DNR, BLR, POL, LTU, LVA, ROU, MDA, HUN, SVK, KAZ, GEO, NOWN };  /* порядок как в mkmap.py */
+enum { W_USA, W_EU, W_GBR, W_POL, W_BALT, W_TUR, W_CHN, W_IRN, W_PRK, W_BLR, NWORLD };
+typedef struct { const char *name; int camp, support; bool troops; const char *last; } Ally;
 enum { SU, SR, NSIDE };                 /* стороны: Украина и Россия с союзниками */
 #define MAXDIV 420
 #define NBAT 6
@@ -34,7 +36,9 @@ extern Province prov[NPROV];
 extern Division divs[MAXDIV];
 extern int day;                 /* дней с 1 января 2014 */
 extern bool history_mode;       /* true: события идут по датам; false: решает ИИ */
-extern bool war, truce, blr_joined, finished;
+extern bool war, truce, finished;
+extern bool joined[NOWN];
+extern Ally world[NWORLD];
 extern int wars, truce_until;
 extern const char *verdict;
 extern unsigned map_version;

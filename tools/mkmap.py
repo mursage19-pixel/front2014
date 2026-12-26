@@ -61,6 +61,15 @@ RU = """
 BY = """
 Минск,27.55,53.9,3,4;Брест,24.1,52.2,1,3;Гродно,24.3,53.7,1,2;Барановичи,26.0,53.1,0,2;Пинск,26.4,52.2,0,3;Мозырь,29.25,52.05,2,3;Гомель,30.95,52.4,2,3;Бобруйск,29.2,53.15,1,2;Могилёв,30.35,53.9,1,2;Орша,30.4,54.5,0,2;Витебск,29.9,55.15,1,2;Полоцк,28.4,55.45,1,2;Молодечно,27.0,54.5,0,2
 """
+PL = "Варшава,21.0,52.23,4,4;Белосток,23.15,53.13,2,0;Люблин,22.57,51.25,2,0;Жешув,22.0,50.05,2,1;Ольштын,21.0,53.8,1,3"
+LT = "Вильнюс,25.28,54.68,3,4;Каунас,23.9,54.9,2,0;Паневежис,24.35,55.73,1,0"
+LV = "Даугавпилс,26.5,55.9,1,3;Рига,24.1,56.95,3,4;Резекне,27.3,56.5,1,2"
+RO = "Сучава,26.25,47.65,1,1;Яссы,27.6,47.16,2,0;Клуж,23.6,46.77,3,1;Бухарест,26.1,44.43,4,4;Галац,28.0,45.45,2,0;Констанца,28.6,44.2,2,0"
+MD = "Бельцы,27.9,47.75,1,0;Кишинёв,28.85,47.0,2,4"
+HU = "Дебрецен,21.6,47.53,2,0;Мишкольц,21.2,48.0,1,0"
+SK = "Кошице,21.25,48.72,2,1"
+KZ = "Уральск,47.9,50.4,1,0"
+GE = "Гагра,40.4,43.5,1,1"
 def ymd(s): return int(s)
 provs = []
 def add(text, nat):
@@ -73,7 +82,9 @@ def add(text, nat):
 add(UA, 0); n0 = len(provs); add(CRIMEA, 0)
 for p in provs[n0:]: p['crimea'] = True
 add(RU, 1); add(BY, 3)
-N = len(provs); assert N < 254, N
+EXTRA = [('Poland', PL), ('Lithuania', LT), ('Latvia', LV), ('Romania', RO), ('Moldova', MD), ('Hungary', HU), ('Slovakia', SK), ('Kazakhstan', KZ), ('Georgia', GE)]
+for k, (_, text) in enumerate(EXTRA): add(text, 4 + k)
+N = len(provs); assert N < 1000, N
 
 t = json.load(open(os.path.join(HERE, 'countries-50m.json')))
 sx, sy = t['transform']['scale']; tx, ty = t['transform']['translate']
@@ -87,11 +98,12 @@ def ring(ids):
     out = []
     for i in ids: out += arcs[i] if i >= 0 else arcs[~i][::-1]
     return out
-# слой стран: 0 море, 1 Украина, 2 Россия, 3 Беларусь, 4 прочие
+# слой стран: 0 море, 1 Украина, 2 Россия, 3 Беларусь, 4+ соседи, 100 прочие
 cm = Image.new('L', (W*S, H*S), 0); d = ImageDraw.Draw(cm)
 code = {'Ukraine': 1, 'Russia': 2, 'Belarus': 3}
+for k, (name, _) in enumerate(EXTRA): code[name] = 4 + k
 for g in t['objects']['countries']['geometries']:
-    c = code.get(g['properties']['name'], 4)
+    c = code.get(g['properties']['name'], 100)
     for poly in (g['arcs'] if g['type'] == 'MultiPolygon' else [g['arcs']]):
         for k, r in enumerate(poly):
             pts = [px(*p) for p in ring(r)]
@@ -99,7 +111,7 @@ for g in t['objects']['countries']['geometries']:
             d.polygon([(a*S, b*S) for a, b in pts], fill=0 if k else c)
 cm = cm.resize((W, H), Image.NEAREST).load()
 def unpx(x, y): return LON0 + x * (LON1 - LON0) / W, LAT1 - y * (LAT1 - LAT0) / H
-SEA, VOID = 255, 254
+SEA, VOID, RIVER = 1002, 1001, 1000
 grid = []
 for y in range(H):
     for x in range(W):
@@ -107,9 +119,9 @@ for y in range(H):
         if c == 0: grid.append(SEA); continue
         crim = 32.3 < lon < 36.65 and 44.3 < lat < 46.15 and c in (1, 2)
         if crim: cand = [i for i, p in enumerate(provs) if p['crimea']]
-        elif c == 4: grid.append(VOID); continue
+        elif c == 100: grid.append(VOID); continue
         else:
-            nat = {1: 0, 2: 1, 3: 3}[c]
+            nat = {1: 0, 2: 1, 3: 3}.get(c, c)
             cand = [i for i, p in enumerate(provs) if p['nat'] == nat and not p['crimea']]
         grid.append(min(cand, key=lambda i: (px(provs[i]['lon'], provs[i]['lat'])[0]-x)**2 + (px(provs[i]['lon'], provs[i]['lat'])[1]-y)**2))
 for i, p in enumerate(provs):
@@ -144,7 +156,7 @@ rle = []
 for y in range(H):
     for x in range(W):
         v = grid[y*W+x]
-        if rv[x, y] and v < N: v = 253      # река
+        if rv[x, y] and v < N: v = RIVER      # река
         if rle and rle[-1][1] == v and rle[-1][0] < 65000: rle[-1][0] += 1
         else: rle.append([1, v])
 hist = sorted((d, i, o) for i, p in enumerate(provs) for d, o in p['hist'])
@@ -157,13 +169,13 @@ with open(os.path.join(HERE, '..', 'source', 'mapdata.h'), 'w') as f:
     f.write('#ifdef MAPDATA_TABLES\n')
     arr(f, 'static const struct { const char *name; short x, y; unsigned char nat, industry, terrain, bank; } PROVDEF[NPROV]',
         ['{"%s",%d,%d,%d,%d,%d,%d}' % (p['n'], p['x'], p['y'], p['nat'], p['ind'], p['ter'], p['bank']) for p in provs], 3)
-    arr(f, 'static const unsigned char EDGEDEF[NEDGE][2]', ['{%d,%d}' % e for e in edges], 10)
-    arr(f, 'static const struct { int ymd; unsigned char prov, owner; } HISTDEF[NHIST]', ['{%d,%d,%d}' % h for h in hist], 5)
+    arr(f, 'static const short EDGEDEF[NEDGE][2]', ['{%d,%d}' % e for e in edges], 10)
+    arr(f, 'static const struct { int ymd; short prov; unsigned char owner; } HISTDEF[NHIST]', ['{%d,%d,%d}' % h for h in hist], 5)
     arr(f, 'static const unsigned short MAPRLE[][2]', ['{%d,%d}' % tuple(r) for r in rle], 12)
     f.write('#endif\n')
 print('provinces', N, 'edges', len(edges), 'history', len(hist), 'runs', len(rle))
 print('no neighbours:', [p['n'] for i, p in enumerate(provs) if not any(i in e for e in edges)])
-pal = [(70,110,200),(150,60,60),(200,110,60),(110,140,80)]
+pal = [(70,110,200),(150,60,60),(200,110,60),(110,140,80),(150,100,130),(180,160,70),(130,70,90),(200,170,60),(180,120,80),(90,150,120),(160,190,210),(80,160,170),(190,90,130)]
 im = Image.new('RGB', (W, H)); q = im.load()
 for y in range(H):
     for x in range(W):
@@ -172,4 +184,5 @@ for y in range(H):
         if v < N and x+1 < W and y+1 < H and (grid[y*W+x+1] != v or grid[y*W+x+W] != v): col = tuple(int(c*.6) for c in col)
         if rv[x, y] and v < N: col = (90,160,230)
         q[x, y] = col
+print('ok')
 im.resize((1024, 768), Image.NEAREST).save('/home/claude/front2014_map.png')

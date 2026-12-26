@@ -11,7 +11,7 @@
 #define GREYT RGB(170,175,185)
 #define GOLD  RGB(245,210,110)
 
-static const u8 PAL[NOWN][3] = {{70,115,205},{165,55,55},{205,115,60},{115,145,85}};
+static const u8 PAL[NOWN][3] = {{70,115,205},{165,55,55},{205,115,60},{115,145,85},{155,105,135},{185,165,75},{135,75,95},{205,175,65},{185,125,85},{95,155,125},{165,195,215},{85,165,175},{195,95,135}};
 static u32 scol(int s) { return s ? RGB(230,95,85) : RGB(100,160,240); }
 static u32 ocol(int o) { return RGB(PAL[o][0], PAL[o][1], PAL[o][2]); }
 
@@ -32,7 +32,7 @@ static void box(float x, float y, float w, float h, u32 c) { C2D_DrawRectSolid(x
 /* ---------- карта в текстуре ---------- */
 static C3D_Tex tex;
 static const Tex3DS_SubTexture SUB = {MAP_W, MAP_H, 0.0f, 1.0f, 1.0f, 0.25f};
-static u8 grid[MAP_W * MAP_H];
+static u16 grid[MAP_W * MAP_H];
 static int sel = 60, who = 0, mode = 0;
 
 static void load_grid(void) {
@@ -49,8 +49,8 @@ static void paint_map(void) {
     for (int y = 0; y < MAP_H; y++)
         for (int x = 0; x < MAP_W; x++) {
             int v = grid[y * MAP_W + x], r = 35, g = 55, b = 80;
-            if (v == 254) { r = g = 120; b = 115; }
-            else if (v == 253) { r = 90; g = 165; b = 235; }
+            if (v == 1001) { r = g = 120; b = 115; }
+            else if (v == 1000) { r = 90; g = 165; b = 235; }
             else if (v < NPROV) {
                 const Province *p = &prov[v];
                 const u8 *c = mode == 1 ? TER[p->terrain] : PAL[mode == 2 ? p->home : p->owner];
@@ -142,8 +142,8 @@ static void draw_map(void) {
 }
 
 /* ---------- верхний экран ---------- */
-enum { PG_LOG, PG_SIDE, PG_CMP, PG_PROV, PG_DESIGN, PG_RESEARCH, PG_FOCUS, PG_AIR, PG_GRAPH, PG_PEACE, NPAGE };
-static const char *PAGE[NPAGE] = {"Хроника", "Страна", "Сравнение", "Провинция", "Бригады", "Исследования", "Фокусы", "Удары, небо, море", "Графики", "Переговоры"};
+enum { PG_LOG, PG_SIDE, PG_CMP, PG_PROV, PG_DESIGN, PG_RESEARCH, PG_FOCUS, PG_AIR, PG_GRAPH, PG_PEACE, PG_WORLD, NPAGE };
+static const char *PAGE[NPAGE] = {"Хроника", "Страна", "Сравнение", "Провинция", "Бригады", "Исследования", "Фокусы", "Удары, небо, море", "Графики", "Переговоры", "Другие страны"};
 static int tpl = 0, bat = 0;
 
 static void pg_log(void) {
@@ -306,6 +306,24 @@ static void pg_peace(void) {
     if (!war && !finished) { date_str(truce_until, d, sizeof d); text(8, 190, 0.45f, GREYT, "Перемирие хрупкое. Пересмотр: %s", d); }
 }
 
+static void pg_world(void) {
+    static const char *CAMP[3] = {"за Украину", "за Россию", "посредник"};
+    text(8, 34, 0.4f, GOLD, "Страна");
+    text(110, 34, 0.4f, GOLD, "сторона");
+    text(182, 34, 0.4f, GOLD, "помощь");
+    text(236, 34, 0.4f, GOLD, "последний шаг");
+    for (int i = 0; i < NWORLD; i++) {
+        const Ally *a = &world[i];
+        float y = 50 + i * 18;
+        u32 c = a->camp == 2 ? GREYT : scol(a->camp);
+        text(8, y, 0.42f, a->troops ? GOLD : WHITE, "%s%s", a->name, a->troops ? " *" : "");
+        text(110, y, 0.36f, c, "%s", CAMP[a->camp]);
+        if (a->camp < 2) box(182, y + 4, a->support * 0.45f, 8, c);
+        text(236, y, 0.32f, GREYT, "%s", a->last);
+    }
+    text(8, 228, 0.34f, GOLD, "* войска в деле");
+}
+
 static void draw_top(int page, int speed, int skip) {
     char d[32];
     date_str(day, d, sizeof d);
@@ -315,7 +333,7 @@ static void draw_top(int page, int speed, int skip) {
     text(180, 1, 0.5f, GOLD, "%s", PAGE[page]);
     text(6, 16, 0.34f, history_mode ? RGB(150,220,150) : RGB(255,170,120), history_mode ? "ХРОНИКА" : "СИМУЛЯЦИЯ (вымысел)");
     text(150, 16, 0.34f, GREYT, "A пуск Y скорость L/R вкладка B+A к сегодня");
-    static void (*const DRAW[NPAGE])(void) = {pg_log, pg_side, pg_cmp, pg_prov, pg_design, pg_research, pg_focus, pg_air, pg_graph, pg_peace};
+    static void (*const DRAW[NPAGE])(void) = {pg_log, pg_side, pg_cmp, pg_prov, pg_design, pg_research, pg_focus, pg_air, pg_graph, pg_peace, pg_world};
     DRAW[page]();
 }
 
@@ -380,7 +398,7 @@ int main(void) {
             game_continue(); speed = gear; page = PG_LOG;
         } else if ((up & KEY_TOUCH) && !drag) {
             int x = ox + last.px / ZOOM[zoom], y = oy + last.py / ZOOM[zoom];
-            int v = x >= 0 && y >= 0 && x < MAP_W && y < MAP_H ? grid[y * MAP_W + x] : 255;
+            int v = x >= 0 && y >= 0 && x < MAP_W && y < MAP_H ? grid[y * MAP_W + x] : 1002;
             if (v < NPROV) {
                 sel = v; dirty = 1;
                 if (side_of(prov[v].owner) >= 0) who = side_of(prov[v].owner);
