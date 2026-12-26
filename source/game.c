@@ -23,8 +23,25 @@ int hist_str[NSIDE][HIST], hist_land[HIST], hist_n;
 char treaty[NTREATY][120];
 int ntreaty;
 
+War warlog[NWAR];
+int nwar, news_day = -999, season_now, course[NSIDE];
+char news[128];
+const char *SEASON[4] = {"зима", "распутица", "лето", "осень"}, *COURSE[3] = {"восстановление", "перевооружение", "реванш"};
+/* атака %, защита %, доход %, люди в неделю, склонность к новой войне */
+const Ideology IDEO[NIDEO] = {
+    {"Демократия", "доход и защита выше, реже воюет", 3, 9, 115, 1, -10},
+    {"Авторитаризм", "больше людей, чаще воюет", 0, 0, 100, 1, 10},
+    {"Национализм", "сильная атака, санкции бьют по доходу", 12, 4, 85, 4, 25},
+    {"Социализм", "много людей, слабая экономика", 0, 0, 90, 7, 0},
+    {"Монархия", "крепкая оборона, осторожна", -4, 14, 95, 0, -15},
+    {"Военная хунта", "армия сильна, народ устаёт", 9, 6, 80, 2, 20}};
+unsigned char ideo[NOWN];
+int ideo_since[NOWN];
+int wins[NSIDE], empire = -1;
+static int camp[NOWN], lead[NSIDE], target = -1, target_next;
+static int start_land, war_start, base_day, l_ua, l_ru;
 const char *SIDE_NAME[NSIDE] = {"Украина", "Россия"};
-const char *OWN_NAME[NOWN] = {"Украина", "Россия", "ДНР и ЛНР", "Беларусь", "Польша", "Литва", "Латвия", "Румыния", "Молдова", "Венгрия", "Словакия", "Казахстан", "Грузия"};
+const char *OWN_NAME[NOWN] = {"Украина", "Россия", "ДНР", "Беларусь", "Польша", "Литва", "Латвия", "Румыния", "Молдова", "Венгрия", "Словакия", "Казахстан", "Грузия", "ЛНР", "Приднестровье", "Кубанская НР", "Белгородская НР", "Воронежская НР", "Харьковская НР", "Одесская НР", "Днепровская НР"};
 const char *BAT_NAME[NBAT] = {"Пехота", "Мотопехота", "Танки", "Артиллерия", "Отряды дронов", "ПВО и РЭБ"};
 const char *TPL_NAME[NTPL] = {"стрелковая", "механизированная", "штурмовая"};
 const char *TECH_NAME[NTECH] = {"Дроны", "РЭБ", "Артиллерия", "Бронетехника", "ПВО", "Ракеты", "Разведка", "Медицина"};
@@ -94,6 +111,16 @@ static int rnd(int n) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs
 
 static int  lday[NLOG], lhead, lcount;
 static char ltext[NLOG][128];
+static bool foreign(int o) { return o >= BLR && o < KNR && o != LNR; }
+static void addlog(const char *fmt, ...);
+static void headline(const char *fmt, ...);
+int lead_of(int s) { return lead[s]; }
+static void set_ideo(int o, int i, const char *how) {
+    if (ideo[o] == i) return;
+    ideo[o] = i; ideo_since[o] = day;
+    headline("%s: %s, теперь %s", OWN_NAME[o], how, IDEO[i].name);
+}
+static int other_ideo(int o) { return (ideo[o] + 1 + rnd(NIDEO - 1)) % NIDEO; }
 static void addlog(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     lhead = (lhead + 1) % NLOG;
@@ -101,6 +128,10 @@ static void addlog(const char *fmt, ...) {
     va_end(ap);
     lday[lhead] = day;
     if (lcount < NLOG) lcount++;
+}
+static void headline(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt); vsnprintf(news, sizeof news, fmt, ap); va_end(ap);
+    news_day = day; addlog("%s", news);
 }
 const char *log_line(int back, int *when) {
     if (back >= lcount) return NULL;
@@ -125,12 +156,7 @@ void date_str(int d, char *out, int n) {
     snprintf(out, n, "%d %s %d", d + 1, M[m], y);
 }
 
-int side_of(int o) {
-    if (o == UKR) return SU;
-    if (o == RUS || o == DNR) return SR;
-    if (!joined[o]) return -1;
-    return o == BLR ? SR : SU;
-}
+int side_of(int o) { return camp[o]; }
 
 /* соседство */
 static short adj[NPROV][12];
@@ -196,7 +222,7 @@ static int spawn_place(int s) {
     static short list[NPROV];
     int n = 0, want_front = rnd(3) != 0;
     for (int p = 0; p < NPROV; p++) {
-        if (side_of(prov[p].owner) != s || prov[p].owner >= BLR) continue;
+        if (side_of(prov[p].owner) != s || (foreign(prov[p].owner) && prov[p].owner != lead[s])) continue;
         bool ok = want_front ? is_front(p) : prov[p].industry >= 2;
         if (want_front && !ok && history_mode && !war)        /* мир: вдоль общей границы */
             for (int i = 0; i < nadj[p]; i++) ok |= prov[adj[p][i]].nat != prov[p].nat;
@@ -222,7 +248,8 @@ static void set_owner(int p, int o) {
     if (old >= 0 && now >= 0 && old != now) {
         side[now].taken++; side[old].lost_prov++;
         side[old].morale -= prov[p].industry > 3 ? 3 : 0;
-        if (prov[p].industry >= 3) addlog("%s: %s берёт город %s", "Фронт", SIDE_NAME[now], prov[p].name);
+        if (prov[p].industry >= 3) { if (prov[p].industry >= 4) headline("%s берёт город %s", SIDE_NAME[now], prov[p].name);
+          else addlog("Фронт: %s берёт город %s", SIDE_NAME[now], prov[p].name); }
     }
     for (int i = 0; i < MAXDIV; i++) {
         Division *d = &divs[i];
@@ -237,9 +264,10 @@ static void set_owner(int p, int o) {
 
 static void start_war(void) {
     war = true; truce = false; finished = false; ntreaty = 0; wars++;
+    start_land = ua_land(); war_start = base_day = day; l_ua = side[SU].losses; l_ru = side[SR].losses;
 }
 static void join(int o) {
-    joined[o] = true; map_version++;
+    joined[o] = true; camp[o] = o == BLR || o == PMR ? SR : SU; map_version++;
 }
 
 void game_init(unsigned seed) {
@@ -247,13 +275,21 @@ void game_init(unsigned seed) {
     day = day_of(20140220);
     history_mode = true; war = false; truce = false; finished = false;
     memset(joined, 0, sizeof joined); memcpy(world, WORLD0, sizeof world);
-    wars = 0; offensive[0] = offensive[1] = 0; lcount = 0; hist_n = 0; ntreaty = 0; verdict = "";
+    for (int o = 0; o < NOWN; o++) camp[o] = -1;
+    camp[UKR] = SU; camp[RUS] = camp[DNR] = camp[LNR] = SR;
+    for (int o = 0; o < NOWN; o++) ideo[o] = I_DEM, ideo_since[o] = day;
+    ideo[RUS] = ideo[BLR] = ideo[KAZ] = ideo[DNR] = ideo[LNR] = ideo[PMR] = I_AUT;
+    lead[SU] = UKR; lead[SR] = RUS; empire = target = -1; target_next = 0; wins[0] = wins[1] = 0;
+    SIDE_NAME[SU] = "Украина"; SIDE_NAME[SR] = "Россия";
+    nwar = 0; news_day = -999; course[0] = course[1] = 0; wars = 0; offensive[0] = offensive[1] = 0; lcount = 0; hist_n = 0; ntreaty = 0; verdict = "";
     memset(side, 0, sizeof side);
     memset(divs, 0, sizeof divs);
     for (int p = 0; p < NPROV; p++) {
         int n = PROVDEF[p].nat, o = n == 0 ? UKR : n == 1 ? RUS : n == 3 ? BLR : n;
         prov[p] = (Province){PROVDEF[p].name, PROVDEF[p].x, PROVDEF[p].y, o, o, PROVDEF[p].nat, PROVDEF[p].industry, PROVDEF[p].terrain, PROVDEF[p].bank, 0, 0};
     }
+    for (int p = 0; p < NPROV; p++)
+        if (!strcmp(prov[p].name, "Тирасполь") || !strcmp(prov[p].name, "Рыбница")) prov[p].owner = prov[p].home = PMR;
     memset(area, 0, sizeof area);
     for (int i = 0, k = 0; k < MAP_W * MAP_H; i++) { if (MAPRLE[i][1] < NPROV) area[MAPRLE[i][1]] += MAPRLE[i][0]; k += MAPRLE[i][0]; }
     memset(nadj, 0, sizeof nadj);
@@ -269,7 +305,7 @@ void game_init(unsigned seed) {
     memcpy(side[SR].tpl, TPL[SR], sizeof TPL[SR]);
     for (int s = 0; s < NSIDE; s++) {
         Side *k = &side[s];
-        k->men = s ? 900 : 350; k->equip = s ? 2500 : 900; k->morale = s ? 75 : 70;
+        k->men = s ? 900 : 350; k->economy = 100; k->equip = s ? 2500 : 900; k->morale = s ? 75 : 70;
         k->drones = 1; k->missiles = s ? 4 : 1; k->airdef = s ? 6 : 3;
         k->planes = s ? 900 : 200; k->ships = s ? 45 : 12; k->aid = s ? 0 : 1;
         k->focus = 0; k->focus_left = FOCUS[s][0].days;
@@ -287,7 +323,7 @@ static void supply(void) {
     for (int s = 0; s < NSIDE; s++) {
         int h = 0, t = 0;
         for (int p = 0; p < NPROV; p++)       /* источники: крупные города своей земли */
-            if (side_of(prov[p].owner) == s && prov[p].home == prov[p].owner && prov[p].industry >= 3) reach[p] |= 1 << s, q[t++] = p;
+            if (side_of(prov[p].owner) == s && prov[p].home == prov[p].owner && prov[p].industry >= (prov[p].owner >= BLR ? 1 : 3)) reach[p] |= 1 << s, q[t++] = p;
         while (h < t) {
             int p = q[h++];
             for (int i = 0; i < nadj[p]; i++) {
@@ -349,9 +385,12 @@ static void weekly(void) {
     for (int s = 0; s < NSIDE; s++) {
         Side *k = &side[s];
         int ind = side_industry(s);
-        int income = ind / 3 + k->aid * 14 + (s ? 8 : 6);
-        k->equip += war ? income : income / 4;
-        k->men += war ? (s ? 13 : 16) + (k->morale > 50 ? 3 : 0) : 2;
+        int income = (ind / 3 + (s ? 8 : 6)) * k->economy / 100 * IDEO[ideo[lead[s]]].econ / 100 + k->aid * 14;
+        if (war && !history_mode && rnd(5) == 0 && k->economy > 40) k->economy--;
+        if (!war && k->economy < 115) k->economy += course[s] == 0 ? 2 : 1;
+        k->equip += war ? income : income / (course[s] ? 2 : 4);
+        k->men += war ? (s ? 13 : 16) + (k->morale > 50 ? 3 : 0) + IDEO[ideo[lead[s]]].men : 2;
+        if (war && !history_mode && ideo[lead[s]] == I_MIL && rnd(12) == 0) k->morale--;
         if (k->equip > 6000) k->equip = 6000;
         if (k->men > 1500) k->men = 1500;
         if (!war && k->morale < 75) k->morale++;
@@ -438,8 +477,12 @@ static void battle(int from, int to, int s) {
     if (offensive[s]) a = a * 3 / 2;
     if (prov[from].bank != t->bank) a /= 2;
     b = b * TER[t->terrain] / 100 * (125 + e->def + t->fort * 18) / 100;
-    if (t->home == (s ? UKR : RUS)) b += b / 5;       /* защищают свою землю */
-    else if (t->owner == UKR && !s) b += b / 5;
+    if (t->home == lead[!s]) b += b / 5;       /* защищают свою землю */
+        if (season_now == 0) a = a * 85 / 100;
+    else if (season_now == 1) a = a * 65 / 100;
+    else if (season_now == 2) a = a * 110 / 100;
+    a = a * (100 + IDEO[ideo[lead[s]]].atk) / 100;
+    b = b * (100 + IDEO[ideo[lead[!s]]].def) / 100;
     if (a < 1) return;
     int hit_d = a * 5 / (b + a + 1), hit_a = 1 + b * 5 / (b + a + 1);
     for (int i = 0; i < MAXDIV; i++) {
@@ -479,7 +522,7 @@ static void orders(int s) {
                 int v = adj[p][n];
                 if (side_of(prov[v].owner) < 0 || side_of(prov[v].owner) == s) continue;
                 int sc = (friends[p] * 10 + 12) * (8 + prov[v].industry * 2) / (foes[v] * 10 + 6 + prov[v].terrain * 3) + rnd(8);
-                if (prov[v].home == (s ? RUS : UKR)) sc += 8;           /* вернуть своё */
+                if (prov[v].home == lead[s]) sc += 8;           /* вернуть своё */
                 else if (s == SR && prov[v].nat == 0) sc += prov[v].x > MAP_W / 2 ? 6 : 0;
                 if (sc > score) score = sc, best = v;
             }
@@ -545,7 +588,7 @@ static void move_all(void) {
         if (d->days > 0) continue;
         d->prov = to; d->target = -1;
         if (ts != d->side) {
-            int o = d->side == SU ? UKR : RUS;
+            int o = lead[d->side];
             if (side_of(prov[to].home) == d->side) o = prov[to].home;      /* возвращают хозяину */
             set_owner(to, o);
         }
@@ -557,6 +600,7 @@ static void recruit(int s) {
     Side *k = &side[s];
     int n = side_divs(s), cap = s == SR ? 90 + side_industry(s) / 3 : 130 + side_industry(s) / 3;
     if (cap > 180) cap = 180;
+    if (empire >= 0 && s != empire) cap = target == POL ? 55 : target == BLR ? 50 : 40;
     if (n >= cap) return;
     int t = k->equip > 1500 ? (rnd(2) ? 1 : 2) : k->equip > 700 && rnd(3) == 0 ? 1 : 0;
     Stats st = tpl_stats(s, t);
@@ -569,6 +613,86 @@ static bool is_crimea(int p) {
     static const char *C[] = {"Армянск", "Джанкой", "Симферополь", "Севастополь", "Евпатория", "Феодосия", "Керчь"};
     for (int i = 0; i < 7; i++) if (!strcmp(prov[p].name, C[i])) return true;
     return false;
+}
+/* со 2-й по 4-ю победу победитель отделяет марионеточную республику, 5-я даёт полную победу */
+static const struct { int owner; float x0, x1, y0, y1; const char *city; } PUPPET[2][3] = {
+    {{KNR, 0, 0, 0, 0, "Краснодар"}, {BNR, 0, 0, 0, 0, "Белгород"}, {VNR, 0, 0, 0, 0, "Воронеж"}},
+    {{HNR, 0, 0, 0, 0, "Харьков"}, {ONR, 0, 0, 0, 0, "Одесса"}, {DNPR, 0, 0, 0, 0, "Днепр"}}};
+static void victory(int w) {
+    wins[w]++;
+    side[w].atk += 6 * wins[w];
+    if (wins[w] >= 2 && wins[w] <= 4) {
+        int o = PUPPET[w][wins[w] - 2].owner, c = -1;
+        for (int p = 0; p < NPROV; p++) if (!strcmp(prov[p].name, PUPPET[w][wins[w] - 2].city)) c = p;
+        if (c < 0) return;
+        camp[o] = w; ideo[o] = ideo[lead[w]]; ideo_since[o] = day;
+        int enemy_home = w == SU ? RUS : UKR;
+        for (int p = 0; p < NPROV; p++) {
+            int dx = prov[p].x - prov[c].x, dy = prov[p].y - prov[c].y;
+            if (prov[p].home == enemy_home && dx * dx + dy * dy < 50 * 50) set_owner(p, o);
+        }
+        headline("Провозглашена %s, марионетка: %s", OWN_NAME[o], SIDE_NAME[w]);
+    } else if (wins[w] >= 5) {
+        int l = !w, lo = lead[l];
+        empire = w; course[0] = course[1] = 1; truce_until = day + 200;
+        for (int o = 0; o < NOWN; o++) if (camp[o] == l) camp[o] = w;
+        camp[lo] = w;
+        set_ideo(lo, ideo[lead[w]], "новое правительство");
+        for (int i = 0; i < MAXDIV; i++) if (divs[i].used && divs[i].side == l) divs[i].used = false;
+        headline("ПОЛНАЯ ПОБЕДА: %s теперь марионетка (%s)", OWN_NAME[lo], SIDE_NAME[w]);
+    }
+}
+/* войны гегемона с соседями */
+static const int TARGETS[2][3] = {{BLR, POL, ROU}, {LTU, POL, ROU}};
+static int held_of_target, own_lost;
+static void empire_war(void) {
+    int w = empire, l = !w;
+    target = TARGETS[w][target_next % 3];
+    camp[target] = l; lead[l] = target; SIDE_NAME[l] = OWN_NAME[target];
+    if (target == LTU) camp[LVA] = l, SIDE_NAME[l] = "Балтия";
+    for (int i = 0; i < MAXDIV; i++) if (divs[i].used && divs[i].side == l) divs[i].used = false;
+    Side *k = &side[l];
+    k->men = 500; k->equip = 2500; k->morale = 80; k->economy = 100; k->aid = target == BLR ? 3 : 9;
+    k->atk = rnd(15) - 3; k->def = 10; k->drones = 4; k->missiles = 3; k->airdef = 6; k->planes = 200; k->ships = 8;
+    side[w].morale = 75; side[w].atk = rnd(15);
+    start_war(); offensive[w] = 150;
+    for (int i = 0; i < (target == POL ? 42 : 32); i++) add_div(l, rnd(3), spawn_place(l));
+    headline("Война №%d: %s против %s", wars, SIDE_NAME[w], SIDE_NAME[l]);
+    map_version++;
+}
+static void empire_peace(bool won) {
+    int w = empire, l = !w;
+    war = false; truce = true; finished = true; ntreaty = 0; offensive[0] = offensive[1] = 0;
+    verdict = won ? "Победа гегемона" : "Гегемон остановлен";
+    for (int p = 0; p < NPROV; p++)         /* границы возвращаются, меняется лишь подчинение */
+        if (prov[p].owner != prov[p].home && (prov[p].home >= BLR && prov[p].home < KNR && prov[p].home != LNR)) set_owner(p, prov[p].home);
+        else if (prov[p].owner == target || prov[p].owner == LVA) { if (prov[p].home != prov[p].owner) set_owner(p, prov[p].home); }
+    for (int i = 0; i < MAXDIV; i++) if (divs[i].used) { divs[i].target = -1; if (divs[i].side == l) divs[i].used = false; }
+    if (won) set_ideo(target, ideo[lead[w]], "новое правительство");
+    camp[target] = won ? w : -1; if (target == LTU) camp[LVA] = camp[LTU];
+    snprintf(treaty[ntreaty++], 120, "Война №%d окончена", wars);
+    snprintf(treaty[ntreaty++], 120, won ? "%s становится марионеткой" : "%s отстояла независимость", SIDE_NAME[l]);
+    if (nwar == NWAR) { memmove(warlog, warlog + 1, sizeof(War) * (NWAR - 1)); nwar--; }
+    warlog[nwar++] = (War){war_start, day, won ? (w == SU ? 1 : 2) : 0, ua_land(), side[SU].losses / 1000, side[SR].losses / 1000};
+    if (won) target_next++;
+    truce_until = day + 150 + rnd(300);
+    headline("%s: %s", verdict, SIDE_NAME[l]);
+}
+static void empire_politics(void) {
+    int w = empire, l = !w;
+    if (!war) {
+        if (day >= truce_until && target_next < 3) empire_war();
+        return;
+    }
+    int all = 0, have = 0, lost = 0;
+    for (int p = 0; p < NPROV; p++) {
+        if (prov[p].home == target || (target == LTU && prov[p].home == LVA)) { all++; have += side_of(prov[p].owner) == w; }
+        else if (side_of(prov[p].owner) == l) lost++;
+    }
+    held_of_target = have; own_lost = lost;
+    if (day - war_start < 90) return;
+    if (have * 100 >= all * 50 || side[l].morale <= 10) empire_peace(true);
+    else if (lost >= 12 || side[w].morale <= 8 || day - war_start > 1200) empire_peace(false);
 }
 static void make_peace(int kind) {
     static const char *V[4] = {"Перемирие по линии фронта", "Победа Украины", "Победа России", "Мир с компромиссом"};
@@ -584,9 +708,10 @@ static void make_peace(int kind) {
     }
     if (kind == 3)     /* стороны уходят с чужой земли вне спорных областей */
         for (int p = 0; p < NPROV; p++) if (prov[p].nat == 1 && prov[p].owner == UKR) set_owner(p, RUS);
-    for (int p = 0; p < NPROV; p++) if (prov[p].home >= BLR && prov[p].owner != prov[p].home) set_owner(p, prov[p].home);
-    for (int i = 0; i < MAXDIV; i++) if (divs[i].used && prov[divs[i].prov].owner >= BLR) divs[i].used = false;
+    for (int p = 0; p < NPROV; p++) if (foreign(prov[p].home) && prov[p].owner != prov[p].home) set_owner(p, prov[p].home);
+    for (int i = 0; i < MAXDIV; i++) if (divs[i].used && foreign(prov[divs[i].prov].owner)) divs[i].used = false;
     memset(joined, 0, sizeof joined); map_version++;
+    for (int o = BLR; o < KNR; o++) if (o != LNR) camp[o] = -1;
     for (int w = 0; w < NWORLD; w++) if (world[w].troops) world[w].troops = false, world[w].last = "выводит войска";
     int crimea = 0;
     for (int p = 0; p < NPROV; p++) if (!strcmp(prov[p].name, "Севастополь")) crimea = prov[p].owner == UKR;
@@ -598,9 +723,21 @@ static void make_peace(int kind) {
     if (kind == 2) snprintf(treaty[ntreaty++], 120, "Украина ограничивает армию и не вступает в блоки");
     if (kind == 3) snprintf(treaty[ntreaty++], 120, "Гарантии безопасности и обмен пленными");
     snprintf(treaty[ntreaty++], 120, "Потери (условные): Украина %d тыс., Россия %d тыс.", side[SU].losses / 1000, side[SR].losses / 1000);
-    addlog("%s", verdict);
+    if (nwar == NWAR) { memmove(warlog, warlog + 1, sizeof(War) * (NWAR - 1)); nwar--; }
+    warlog[nwar++] = (War){war_start, day, kind, ua_land(), (side[SU].losses - l_ua) / 1000, (side[SR].losses - l_ru) / 1000};
+    truce_until = day + 120 + rnd(420);
+    course[SU] = kind == 2 ? (rnd(2) ? 2 : 1) : rnd(2);
+    course[SR] = kind == 1 ? (rnd(2) ? 2 : 1) : rnd(2);
+    offensive[0] = offensive[1] = 0;
+    headline("Война №%d: %s. Курс России: %s", wars, verdict, COURSE[course[SR]]);
+    if (!history_mode && (kind == 1 || kind == 2)) {
+        int w = kind == 1 ? SU : SR, lo = lead[!w];
+        if (rnd(100) < 60) set_ideo(lo, other_ideo(lo), "поражение сменило власть");
+        victory(w);
+    }
 }
 void game_continue(void) { finished = false; }
+
 
 /* дипломатия после сегодняшнего дня: поддержка меняется, возможна эскалация */
 static void enter(int w, const char *what) {
@@ -644,17 +781,73 @@ static void diplomacy(void) {
         for (int i = 0; i < 5; i++) add_div(SU, 1, spawn_place(SU));
     }
 }
+static void interwar(void) {
+    int s = rnd(2);
+    switch (rnd(6)) {
+    case 0: side[s].equip += 500; headline("%s наращивает военное производство", SIDE_NAME[s]); break;
+    case 1: side[s].men += 150; addlog("%s проводит военные сборы", SIDE_NAME[s]); break;
+    case 2: course[s] = rnd(3); headline("Новый курс (%s): %s", SIDE_NAME[s], COURSE[course[s]]); break;
+    case 3: side[SU].prisoners += 100; side[SR].prisoners += 100; addlog("Стороны провели обмен пленными"); break;
+    case 4: addlog("Обстрелы на линии разграничения, перемирие под угрозой"); if (truce_until > day + 90) truce_until -= 60; break;
+    default: side[s].tech[rnd(NTECH)] += 0; side[s].airdef++; addlog("%s укрепляет ПВО", SIDE_NAME[s]);
+    }
+    for (int p = 0; p < NPROV; p++) if (prov[p].fort < 3 && rnd(12) == 0 && is_front(p)) prov[p].fort++;
+}
+static void new_war(void) {
+    start_war();
+    for (int s = 0; s < NSIDE; s++) {
+        side[s].morale = 60 + rnd(15) + course[s] * 4 + 4 * wins[s] - 3 * wins[!s];
+        side[s].atk = rnd(25) - 8 + (course[s] == 2 ? 8 : 0) + 7 * wins[s];
+        side[s].men += 200; side[s].equip += 400;
+    }
+    int first = course[SU] == 2 && course[SR] != 2 ? SU : SR;
+    offensive[first] = 150;
+    headline("Война №%d: %s начинает наступление", wars, SIDE_NAME[first]);
+    map_version++;
+}
+/* внутренняя политика после сегодняшнего дня (вымысел) */
+static void ideology_step(void) {
+    for (int s = 0; s < NSIDE; s++) {
+        int o = lead[s];
+        if (war && side[s].morale < 28 && day - ideo_since[o] > 500 && rnd(5) == 0) {
+            set_ideo(o, rnd(2) ? I_MIL : other_ideo(o), "революция");
+            side[s].morale += 20; side[s].economy -= 8;
+        }
+    }
+    static const int WHO[] = {UKR, RUS, BLR, POL, LTU, ROU, MDA, HUN, KAZ, GEO};
+    int o = WHO[rnd(10)];
+    if (day - ideo_since[o] > 1400 && rnd(100) < 12) {
+        if (ideo[o] == I_DEM) set_ideo(o, rnd(3) ? I_NAT : I_SOC, "выборы");
+        else set_ideo(o, rnd(2) ? I_DEM : other_ideo(o), "смена власти");
+    }
+}
 static void politics(void) {
+    if (day % 90 == 45) ideology_step();
+    if (empire >= 0) { empire_politics(); return; }
     int len = day % 90 == 0;
     if (war) {
         int land = ua_land();
-        if (land >= 97) make_peace(1);
-        else if (land < 62 || side[SU].morale <= 5) make_peace(2);
+        bool long_enough = day - base_day > 150;
+        if (!long_enough) { /* война не может кончиться сразу */ }
+        else if (land >= 97 && start_land < 92) make_peace(1);
+        else if (land < start_land - 16 || side[SU].morale <= 5) make_peace(2);
         else if (side[SR].morale <= 8) make_peace(side[SU].morale > side[SR].morale + 8 ? 1 : 3);
-        else if (land >= 88 && side[SR].morale < 40) make_peace(1);
-        else if (len && day > day_of(TODAY_YMD) + 240 && !offensive[0] && !offensive[1] && abs(side[0].morale - side[1].morale) < 18 && rnd(100) < (100 - side[SU].morale) * (100 - side[SR].morale) / 140) make_peace(rnd(3) ? 0 : 3);
+        else if (land >= start_land + 7 && side[SR].morale < 40) make_peace(1);
+        else if (len && day > base_day + 240 && !offensive[0] && !offensive[1] && abs(side[0].morale - side[1].morale) < 18 && rnd(100) < (100 - side[SU].morale) * (100 - side[SR].morale) / 140) make_peace(rnd(3) ? 0 : 3);
         else if (day % 180 == 0) addlog("Переговоры идут, стороны не договорились");
         if (day % 45 == 0) diplomacy();
+        if (day % 95 == 0) {
+            int s = rnd(2);
+            switch (rnd(6)) {
+            case 0: side[SU].prisoners += 150; side[SR].prisoners += 150; addlog("Обмен пленными"); break;
+            case 1: side[!s].equip = side[!s].equip > 400 ? side[!s].equip - 400 : 0; side[!s].economy -= 4; headline("%s бьёт по складам и заводам противника", SIDE_NAME[s]); break;
+            case 2: if (side[SR].ships > 6) { side[SR].ships -= 2; side[SR].ships_lost += 2; headline("Атака морских дронов у Крыма"); } break;
+            case 3: side[s].drones++; headline("%s: прорыв в производстве дронов", SIDE_NAME[s]); break;
+            case 4: side[s].economy -= 6; addlog("%s: рост цен и дефицит бюджета", SIDE_NAME[s]); break;
+            default: side[s].morale += 8; headline("%s: успешный рейд поднимает дух армии", SIDE_NAME[s]);
+            }
+        }
+        if (joined[PMR] == false && day > base_day + 200 && rnd(2500) == 0) { join(PMR); headline("Приднестровье вступает в войну за Россию"); for (int i = 0; i < 2; i++) add_div(SR, 0, spawn_place(SR)); }
         if (war && day % 110 == 0 && rnd(3) == 0) {
             int s = rnd(2);
             if (side[0].atk - side[1].atk > 8) s = 0; else if (side[1].atk - side[0].atk > 8) s = 1;
@@ -668,18 +861,20 @@ static void politics(void) {
             case 1: if (side[SU].aid > 1) side[SU].aid--, world[W_USA].support -= 15, addlog("Поставки помощи Украине задерживаются"); break;
             case 2: side[SR].equip = side[SR].equip > 300 ? side[SR].equip - 300 : 0; addlog("Новые санкции бьют по экономике России"); break;
             case 3: side[s].men += 120; side[s].morale -= 7; addlog("%s: новая волна мобилизации", SIDE_NAME[s]); break;
-            case 4: side[s].morale -= s ? 7 + rnd(5) : 6 + rnd(4); addlog("%s: политический кризис из-за усталости от войны", SIDE_NAME[s]); break;
+            case 4: side[s].morale -= 6 + rnd(4); addlog("%s: политический кризис из-за усталости от войны", SIDE_NAME[s]); break;
             default: side[s].intel = 2 + rnd(side[s].tech[6] * 2 + 3); side[s].spy_ok++; side[!s].agents_lost++;
                      addlog("Разведка (%s) вскрывает планы противника", SIDE_NAME[s]);
             }
         }
-    } else if (truce && day >= truce_until) {
-        truce = false;
-        if (rnd(2)) { start_war(); side[SU].morale = side[SR].morale = 65; addlog("Перемирие сорвано, война возобновилась"); }
-        else { truce = true; truce_until = day + 700 + rnd(700); addlog("Перемирие продлено"); }
+    } else if (truce) {
+        if (day % 30 == 0) interwar();
+        if (day >= truce_until) {
+            int risk = 55 + course[SU] * 15 + course[SR] * 15 + IDEO[ideo[lead[SU]]].war + IDEO[ideo[lead[SR]]].war;
+            if (rnd(100) < risk) new_war();
+            else { truce_until = day + 150 + rnd(300); course[rnd(2)] = 2; headline("Перемирие продлено, но стороны вооружаются"); }
+        }
     }
 }
-
 static void history_step(void) {
     int today = day;
     for (int i = 0; i < (int)(sizeof WEV / sizeof *WEV); i++)
@@ -706,7 +901,7 @@ static void history_step(void) {
         for (int s = 0; s < 2; s++) side[s].losses += heavy * (8 + rnd(12)) * (s ? 4 : 3);
     }
     if (today >= day_of(TODAY_YMD)) {
-        history_mode = false;
+        history_mode = false; start_land = ua_land(); base_day = day;
         side[SU].morale = 62; side[SR].morale = 60;
         side[SU].men = 420; side[SR].men = 420; side[SU].equip = 1300; side[SR].equip = 1200;
         side[SU].atk = rnd(29) - 8; side[SR].atk = rnd(29) - 12;
@@ -720,6 +915,8 @@ static void history_step(void) {
 void game_tick(void) {
     if (finished) return;
     day++;
+    { char d[32]; date_str(day, d, sizeof d);
+      season_now = strstr(d, "дек") || strstr(d, "янв") || strstr(d, "фев") ? 0 : strstr(d, "мар") || strstr(d, "апр") || strstr(d, "ноя") ? 1 : strstr(d, "сен") || strstr(d, "окт") ? 3 : 2; }
     if (history_mode) history_step();
     else { politics(); if (war) { recruit(SU); recruit(SR); } }
     for (int s = 0; s < NSIDE; s++) { develop(s); if (offensive[s]) offensive[s]--; }

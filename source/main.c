@@ -11,7 +11,7 @@
 #define GREYT RGB(170,175,185)
 #define GOLD  RGB(245,210,110)
 
-static const u8 PAL[NOWN][3] = {{70,115,205},{165,55,55},{205,115,60},{115,145,85},{155,105,135},{185,165,75},{135,75,95},{205,175,65},{185,125,85},{95,155,125},{165,195,215},{85,165,175},{195,95,135}};
+static const u8 PAL[NOWN][3] = {{70,115,205},{165,55,55},{205,115,60},{115,145,85},{155,105,135},{185,165,75},{135,75,95},{205,175,65},{185,125,85},{95,155,125},{165,195,215},{85,165,175},{195,95,135},{175,95,170},{140,70,70},{90,190,200},{120,200,170},{150,210,225},{225,150,90},{230,180,100},{200,130,120}};
 static u32 scol(int s) { return s ? RGB(230,95,85) : RGB(100,160,240); }
 static u32 ocol(int o) { return RGB(PAL[o][0], PAL[o][1], PAL[o][2]); }
 
@@ -42,7 +42,8 @@ static void load_grid(void) {
         for (int n = 0; n < r[i][0] && k < MAP_W * MAP_H; n++) grid[k++] = r[i][1];
 }
 
-static const char *MODE[4] = {"контроль", "местность", "границы 1991", "разрушения"};
+static const char *MODE[5] = {"контроль", "местность", "границы 1991", "разрушения", "идеологии"};
+static const u8 ICOL[NIDEO][3] = {{80,140,220},{125,95,80},{60,60,65},{200,50,50},{150,100,190},{105,130,70}};
 static void paint_map(void) {
     static const u8 TER[5][3] = {{150,180,100},{150,125,100},{70,120,75},{100,140,140},{180,180,190}};
     u16 *out = tex.data;
@@ -53,7 +54,7 @@ static void paint_map(void) {
             else if (v == 1000) { r = 90; g = 165; b = 235; }
             else if (v < NPROV) {
                 const Province *p = &prov[v];
-                const u8 *c = mode == 1 ? TER[p->terrain] : PAL[mode == 2 ? p->home : p->owner];
+                const u8 *c = mode == 1 ? TER[p->terrain] : mode == 4 ? ICOL[ideo[p->owner]] : PAL[mode == 2 ? p->home : p->owner];
                 r = c[0]; g = c[1]; b = c[2];
                 if (mode == 0 && p->owner != p->home && (x + y) % 5 < 2)       /* занятая земля: штриховка */
                     r = PAL[p->home][0], g = PAL[p->home][1], b = PAL[p->home][2];
@@ -137,13 +138,15 @@ static void draw_map(void) {
         C2D_DrawLine(x - 3, y, WHITE, x + 3, y, WHITE, 1.2f, 0.45f);
         C2D_DrawLine(x, y - 2, scol(d->side), x, y + 2, scol(d->side), 1.2f, 0.45f);
     }
-    text(4, 2, 0.4f, WHITE, "%s", MODE[mode]);
+    text(4, 2, 0.4f, WHITE, "%s, %s", MODE[mode], SEASON[season_now]);
+    if (day - news_day < 12 && !finished) { box(0, 216, 320, 24, RGB(30,30,45)); text(6, 221, 0.4f, GOLD, "%s", news); }
+    if (!war && !history_mode && !finished) { box(180, 0, 140, 16, RGB(50,90,60)); text(186, 2, 0.4f, WHITE, "перемирие: %d дн.", truce_until - day); }
     if (finished) { box(92, 200, 136, 30, RGB(50,110,70)); text(110, 206, 0.55f, WHITE, "Продолжить"); }
 }
 
 /* ---------- верхний экран ---------- */
-enum { PG_LOG, PG_SIDE, PG_CMP, PG_PROV, PG_DESIGN, PG_RESEARCH, PG_FOCUS, PG_AIR, PG_GRAPH, PG_PEACE, PG_WORLD, NPAGE };
-static const char *PAGE[NPAGE] = {"Хроника", "Страна", "Сравнение", "Провинция", "Бригады", "Исследования", "Фокусы", "Удары, небо, море", "Графики", "Переговоры", "Другие страны"};
+enum { PG_LOG, PG_SIDE, PG_CMP, PG_PROV, PG_DESIGN, PG_RESEARCH, PG_FOCUS, PG_AIR, PG_GRAPH, PG_PEACE, PG_WORLD, PG_WARS, PG_IDEO, NPAGE };
+static const char *PAGE[NPAGE] = {"Хроника", "Страна", "Сравнение", "Провинция", "Бригады", "Исследования", "Фокусы", "Удары, небо, море", "Графики", "Переговоры", "Другие страны", "Летопись войн", "Идеологии"};
 static int tpl = 0, bat = 0;
 
 static void pg_log(void) {
@@ -173,7 +176,8 @@ static void pg_side(void) {
     text(8, 118, 0.45f, WHITE, "Наступают: %d     в окружении: %d", att, cut);
     text(8, 133, 0.45f, WHITE, "Сформировано: %d     разбито: %d", k->raised, k->destroyed);
     text(8, 148, 0.45f, WHITE, "Потери людьми (условно): %d тыс.", k->losses / 1000);
-    text(8, 163, 0.45f, WHITE, "Взято провинций: %d     сдано: %d", k->taken, k->lost_prov);
+    text(8, 163, 0.45f, WHITE, "Взято провинций: %d     сдано: %d     экономика: %d%%", k->taken, k->lost_prov, k->economy);
+    text(8, 200, 0.45f, GREYT, "Сезон: %s     курс после войны: %s     обменяно пленных: %d", SEASON[season_now], COURSE[course[who]], k->prisoners);
     text(8, 184, 0.45f, GOLD, "Разведданные: +%d%%     удачных операций: %d", k->intel, k->spy_ok);
 }
 
@@ -184,8 +188,8 @@ static void row(float y, const char *name, int a, int b) {
 }
 static void pg_cmp(void) {
     Side *a = &side[0], *b = &side[1];
-    text(180, 34, 0.45f, scol(0), "Украина");
-    text(290, 34, 0.45f, scol(1), "Россия");
+    text(180, 34, 0.45f, scol(0), "%s", SIDE_NAME[0]);
+    text(290, 34, 0.45f, scol(1), "%s", SIDE_NAME[1]);
     row(52, "Бригады", side_divs(0), side_divs(1));
     row(66, "Боевой дух", a->morale, b->morale);
     row(80, "Резерв людей", a->men, b->men);
@@ -266,8 +270,8 @@ static void pg_focus(void) {
 
 static void pg_air(void) {
     Side *a = &side[0], *b = &side[1];
-    text(180, 34, 0.45f, scol(0), "Украина");
-    text(290, 34, 0.45f, scol(1), "Россия");
+    text(180, 34, 0.45f, scol(0), "%s", SIDE_NAME[0]);
+    text(290, 34, 0.45f, scol(1), "%s", SIDE_NAME[1]);
     row(54, "Успешных ударов", a->hits, b->hits);
     row(70, "Сбито ПВО", a->intercepted, b->intercepted);
     row(86, "Самолётов", a->planes, b->planes);
@@ -324,6 +328,42 @@ static void pg_world(void) {
     text(8, 228, 0.34f, GOLD, "* войска в деле");
 }
 
+static void pg_wars(void) {
+    static const char *R[4] = {"перемирие", "победа Украины", "победа России", "компромисс"};
+    if (!nwar) { text(8, 40, 0.5f, GREYT, "Ещё ни одна война не закончилась."); return; }
+    text(4, 228, 0.36f, GOLD, "Победы: Украина %d, Россия %d (на 5-й полная победа)", wins[0], wins[1]);
+    for (int i = 0; i < nwar; i++) {
+        const War *w = &warlog[i];
+        char a[32], b[32];
+        date_str(w->start, a, sizeof a); date_str(w->end, b, sizeof b);
+        float y = 34 + i * 17;
+        text(4, y, 0.36f, GOLD, "%s - %s", a, b);
+        text(166, y, 0.36f, WHITE, "%s, %d%%", R[w->result], w->land);
+        text(292, y, 0.34f, GREYT, "потери %d/%d", w->lossUA, w->lossRU);
+    }
+}
+
+static void pg_ideo(void) {
+    static const int WHO[] = {UKR, RUS, BLR, POL, LTU, ROU, MDA, HUN, KAZ, GEO};
+    for (int i = 0; i < 10; i++) {
+        int o = WHO[i];
+        float y = 34 + i * 13;
+        const u8 *c = ICOL[ideo[o]];
+        box(4, y + 3, 9, 9, RGB(c[0], c[1], c[2]));
+        text(18, y, 0.4f, o == lead_of(0) || o == lead_of(1) ? GOLD : WHITE, "%s", OWN_NAME[o]);
+        text(120, y, 0.4f, WHITE, "%s", IDEO[ideo[o]].name);
+        char d[32];
+        date_str(ideo_since[o], d, sizeof d);
+        text(250, y, 0.36f, GREYT, "с %s", d);
+    }
+    for (int s = 0; s < 2; s++) {
+        int o = lead_of(s);
+        text(4, 170 + s * 28, 0.38f, scol(s), "%s: %s", OWN_NAME[o], IDEO[ideo[o]].name);
+        text(12, 182 + s * 28, 0.36f, GREYT, "%s", IDEO[ideo[o]].effect);
+    }
+    text(4, 228, 0.34f, GREYT, "Слой карты «идеологии»: SELECT");
+}
+
 static void draw_top(int page, int speed, int skip) {
     char d[32];
     date_str(day, d, sizeof d);
@@ -333,7 +373,7 @@ static void draw_top(int page, int speed, int skip) {
     text(180, 1, 0.5f, GOLD, "%s", PAGE[page]);
     text(6, 16, 0.34f, history_mode ? RGB(150,220,150) : RGB(255,170,120), history_mode ? "ХРОНИКА" : "СИМУЛЯЦИЯ (вымысел)");
     text(150, 16, 0.34f, GREYT, "A пуск Y скорость L/R вкладка B+A к сегодня");
-    static void (*const DRAW[NPAGE])(void) = {pg_log, pg_side, pg_cmp, pg_prov, pg_design, pg_research, pg_focus, pg_air, pg_graph, pg_peace, pg_world};
+    static void (*const DRAW[NPAGE])(void) = {pg_log, pg_side, pg_cmp, pg_prov, pg_design, pg_research, pg_focus, pg_air, pg_graph, pg_peace, pg_world, pg_wars, pg_ideo};
     DRAW[page]();
 }
 
@@ -361,12 +401,12 @@ int main(void) {
         u32 down = hidKeysDown(), held = hidKeysHeld(), up = hidKeysUp();
         if (down & KEY_START) break;
         if ((held & KEY_B) && (down & KEY_Y)) { game_init(osGetTime()); speed = skip = 0; dirty = 1; down = 0; }
-        if ((held & KEY_B) && (down & KEY_A) && history_mode) { skip = 1; down = 0; }
+        if ((held & KEY_B) && (down & KEY_A) && (history_mode || !war) && !finished) { skip = 1; down = 0; }
         if (down & KEY_A) speed = speed ? 0 : gear, skip = 0;
         if (down & KEY_Y) { gear = gear % 4 + 1; if (speed) speed = gear; }
         if (down & KEY_R) page = (page + 1) % NPAGE;
         if (down & KEY_L) page = (page + NPAGE - 1) % NPAGE;
-        if (down & KEY_SELECT) { mode = (mode + 1) % 4; dirty = 1; }
+        if (down & KEY_SELECT) { mode = (mode + 1) % 5; dirty = 1; }
         if (down & KEY_X) {
             float cx = ox + 160 / ZOOM[zoom], cy = oy + 120 / ZOOM[zoom];
             zoom = (zoom + 1) % 3;
@@ -412,6 +452,7 @@ int main(void) {
             bool was = history_mode;
             game_tick();
             if (was && !history_mode) { speed = skip = 0; page = PG_LOG; dirty = 1; break; }   /* пауза на «сегодня» */
+            if (skip && !was && war) { skip = 0; speed = 0; break; }   /* промотали перемирие */
             if (finished) { speed = skip = 0; page = PG_PEACE; dirty = 1; }
         }
 

@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include "mapdata.h"
 
-enum { UKR, RUS, DNR, BLR, POL, LTU, LVA, ROU, MDA, HUN, SVK, KAZ, GEO, NOWN };  /* порядок как в mkmap.py */
+enum { UKR, RUS, DNR, BLR, POL, LTU, LVA, ROU, MDA, HUN, SVK, KAZ, GEO, LNR, PMR, KNR, BNR, VNR, HNR, ONR, DNPR, NOWN };  /* порядок как в mkmap.py */
 enum { W_USA, W_EU, W_GBR, W_POL, W_BALT, W_TUR, W_CHN, W_IRN, W_PRK, W_BLR, NWORLD };
 typedef struct { const char *name; int camp, support; bool troops; const char *last; } Ally;
 enum { SU, SR, NSIDE };                 /* стороны: Украина и Россия с союзниками */
@@ -19,6 +19,7 @@ enum { SU, SR, NSIDE };                 /* стороны: Украина и Р�
 typedef struct { int attack, defense, org, men, cost, move_days; } Stats;
 typedef struct {
     int men, equip, morale, money;
+    int economy, prisoners;
     int tech[NTECH], res_tech[NSLOT], res_left[NSLOT];
     int focus, focus_left; unsigned focus_done;
     int losses, destroyed, raised, taken, lost_prov;
@@ -41,6 +42,20 @@ extern bool joined[NOWN];
 extern Ally world[NWORLD];
 extern int wars, truce_until;
 extern const char *verdict;
+#define NWAR 12
+typedef struct { int start, end, result, land, lossUA, lossRU; } War;
+extern War warlog[NWAR];
+extern int nwar, news_day, season_now;
+extern char news[128];
+extern const char *SEASON[4], *COURSE[3];
+extern int course[NSIDE];
+enum { I_DEM, I_AUT, I_NAT, I_SOC, I_MON, I_MIL, NIDEO };
+typedef struct { const char *name, *effect; int atk, def, econ, men, war; } Ideology;
+extern const Ideology IDEO[NIDEO];
+extern unsigned char ideo[NOWN];
+extern int ideo_since[NOWN];
+int  lead_of(int s);
+extern int wins[NSIDE], empire;      /* empire: -1 или сторона, ставшая гегемоном */
 extern unsigned map_version;
 extern int hist_str[NSIDE][HIST], hist_land[HIST], hist_n;
 extern const char *SIDE_NAME[NSIDE], *OWN_NAME[NOWN], *BAT_NAME[NBAT], *TPL_NAME[NTPL], *TECH_NAME[NTECH], *TERRAIN_NAME[5];
