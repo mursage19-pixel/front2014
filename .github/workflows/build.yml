@@ -7,7 +7,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make
-      - run: sh cia/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: front2014
